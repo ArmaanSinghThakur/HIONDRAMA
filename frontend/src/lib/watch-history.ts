@@ -4,23 +4,62 @@ const STORAGE_KEY = "hiondrama_continue_watching_v1";
 const UPDATE_EVENT = "hiondrama:watch-history-updated";
 const MAX_HISTORY_ITEMS = 24;
 
+const FORBIDDEN_PROTO_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
 function isBrowser(): boolean {
   return typeof window !== "undefined" && typeof window.localStorage !== "undefined";
 }
 
+/**
+ * Mitigates #16 (Prototype Pollution):
+ * JSON.parse reviver that strips __proto__, constructor, and prototype keys at every nesting depth.
+ */
+export function safeJsonParse<T = unknown>(raw: string): T | null {
+  try {
+    return JSON.parse(raw, (key, value) => {
+      if (FORBIDDEN_PROTO_KEYS.has(key)) {
+        return undefined;
+      }
+      return value;
+    }) as T;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Mitigates #20 (Spotify Unicode exploit) & #2 (Oversized string inputs)
+ */
+export function normalizeSafeText(input: string, maxLen = 100): string {
+  if (!input || typeof input !== "string") return "";
+  return input.normalize("NFKC").replace(/[\u0000-\u001F\u007F-\u009F]/g, "").trim().slice(0, maxLen);
+}
+
+/**
+ * Mitigates #13 (Predictable Math.random() tokens) using Web Crypto CSPRNG
+ */
+export function generateCryptoId(prefix = "hion"): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `${prefix}-${crypto.randomUUID()}`;
+  }
+  return `${prefix}-${Date.now()}`;
+}
+
 export function getContinueWatchingList(): WatchProgressItem[] {
   if (!isBrowser()) return [];
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter((item) => item && typeof item.tmdbId === "number")
-      .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-  } catch {
-    return [];
-  }
+  const raw = window.localStorage.getItem(STORAGE_KEY);
+  if (!raw) return [];
+  const parsed = safeJsonParse<WatchProgressItem[]>(raw);
+  if (!Array.isArray(parsed)) return [];
+  return parsed
+    .filter(
+      (item) =>
+        item &&
+        typeof item === "object" &&
+        typeof item.tmdbId === "number" &&
+        Number.isFinite(item.tmdbId)
+    )
+    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
 }
 
 export function getDramaWatchProgress(tmdbId: number): WatchProgressItem | null {
@@ -69,21 +108,26 @@ export function upsertWatchProgress(
 
   const nextItem: WatchProgressItem = {
     tmdbId: partial.tmdbId,
-    title: partial.title || existing?.title || `Drama #${partial.tmdbId}`,
-    categoryBadge: partial.categoryBadge || existing?.categoryBadge || "Asian Drama",
+    title: normalizeSafeText(partial.title || existing?.title || `Drama #${partial.tmdbId}`, 120),
+    categoryBadge: normalizeSafeText(
+      partial.categoryBadge || existing?.categoryBadge || "Asian Drama",
+      32
+    ),
     posterUrl: partial.posterUrl ?? existing?.posterUrl ?? null,
     backdropUrl: partial.backdropUrl ?? existing?.backdropUrl ?? null,
     stillUrl: partial.stillUrl ?? (sameEpisode ? existing?.stillUrl : null) ?? null,
-    season: partial.season,
-    episode: partial.episode,
-    episodeName: partial.episodeName || `Episode ${partial.episode}`,
+    season: Math.max(1, Math.min(50, Math.floor(partial.season))),
+    episode: Math.max(1, Math.min(500, Math.floor(partial.episode))),
+    episodeName: normalizeSafeText(partial.episodeName || `Episode ${partial.episode}`, 120),
     totalEpisodesInSeason:
       partial.totalEpisodesInSeason || existing?.totalEpisodesInSeason || 16,
     currentTimeSec: curSec,
     durationSec: durSec,
     progressPercent: pct,
-    preferredProviderId:
+    preferredProviderId: normalizeSafeText(
       partial.preferredProviderId || existing?.preferredProviderId || "",
+      32
+    ),
     updatedAt: Date.now(),
   };
 
@@ -95,9 +139,7 @@ export function upsertWatchProgress(
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
     window.dispatchEvent(new CustomEvent(UPDATE_EVENT));
-  } catch {
-    // Ignore quota errors
-  }
+  } catch {}
   return updated;
 }
 
@@ -144,28 +186,23 @@ export function formatSecondsToClock(sec: number): string {
   return `${mins}:${String(secs).padStart(2, "0")}`;
 }
 
-/**
- * Extracts { currentTime, duration } from postMessage events emitted by
- * HiOn Nova (vidlink.pro), HiOn Pulse (player.videasy.net), and HiOn Alpha/Zenith.
- */
 export function extractPlayerTelemetry(rawData: unknown): {
   currentTime: number;
   duration: number;
 } | null {
-  let obj: any = rawData;
+  let obj: any = null;
   if (typeof rawData === "string") {
     const trimmed = rawData.trim();
-    if (!trimmed.startsWith("{")) return null;
-    try {
-      obj = JSON.parse(trimmed);
-    } catch {
-      return null;
-    }
+    if (!trimmed.startsWith("{") || trimmed.length > 8192) return null;
+    obj = safeJsonParse(trimmed);
+  } else if (rawData && typeof rawData === "object") {
+    obj = rawData;
   }
   if (!obj || typeof obj !== "object") return null;
 
-  // Format 1: VidLink / Videasy MEDIA_DATA or PLAYER_EVENT wrapper
   const inner = obj.data || obj.payload || obj.progress || obj;
+  if (!inner || typeof inner !== "object") return null;
+
   const cur =
     typeof inner.currentTime === "number"
       ? inner.currentTime
@@ -184,10 +221,11 @@ export function extractPlayerTelemetry(rawData: unknown): {
       ? inner.total
       : null;
 
-  if (cur !== null && cur >= 0) {
+  if (cur !== null && Number.isFinite(cur) && cur >= 0 && cur <= 86400) {
+    const validDur = dur && Number.isFinite(dur) && dur > 0 && dur <= 86400 ? dur : 3600;
     return {
       currentTime: cur,
-      duration: dur && dur > 0 ? dur : 3600,
+      duration: validDur,
     };
   }
 
