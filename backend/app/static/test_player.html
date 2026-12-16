@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HiOnDrama — VidSrc Multi-Server Test Bench</title>
+  <style>
+    :root {
+      --bg: #07080d; --card: #10131e; --border: #23283d;
+      --accent: #f43f5e; --ok: #10b981; --warn: #f59e0b; --text: #f4f4f5; --muted: #9ca3af;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg); color: var(--text);
+      font-family: system-ui, -apple-system, sans-serif;
+      padding: 20px; display: flex; flex-direction: column; align-items: center;
+    }
+    .wrap {
+      width: 100%; max-width: 1060px; background: var(--card);
+      border: 1px solid var(--border); border-radius: 16px; padding: 20px;
+      box-shadow: 0 24px 60px rgba(0,0,0,0.65);
+    }
+    .top {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+      gap: 12px; padding-bottom: 14px; margin-bottom: 14px; border-bottom: 1px solid var(--border);
+    }
+    h1 { font-size: 1.15rem; font-weight: 800; display: flex; align-items: center; gap: 8px; }
+    .pill {
+      background: rgba(244,63,94,0.15); color: #fda4af; border: 1px solid rgba(244,63,94,0.35);
+      padding: 3px 9px; border-radius: 999px; font-size: 0.75rem; font-weight: 700;
+    }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+    .lbl { font-size: 0.74rem; font-weight: 700; text-transform: uppercase; color: var(--muted); min-width: 90px; }
+    select, input, button {
+      background: #181c2c; color: var(--text); border: 1px solid var(--border);
+      padding: 8px 12px; border-radius: 9px; font-size: 0.82rem; font-weight: 600;
+    }
+    button { cursor: pointer; display: inline-flex; align-items: center; gap: 6px; transition: 0.15s; }
+    button:hover { background: #22283e; }
+    button.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+    .dot-ok { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+    .dot-warn { background: var(--warn); }
+    .player-box {
+      position: relative; width: 100%; aspect-ratio: 16 / 9;
+      background: #000; border-radius: 12px; overflow: hidden; border: 1px solid var(--border);
+    }
+    iframe { width: 100%; height: 100%; border: 0; }
+    .log-box {
+      margin-top: 14px; background: #090b12; border: 1px solid var(--border);
+      border-radius: 10px; padding: 12px; font-family: ui-monospace, Consolas, monospace;
+      font-size: 0.76rem; color: #a7f3d0; max-height: 180px; overflow-y: auto; line-height: 1.5;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="top">
+      <h1>🎬 HiOnDrama VidSrc Multi-Server Player <span class="pill" id="activeDramaLabel">Queen of Tears</span></h1>
+      <span style="font-size:0.76rem; color:var(--muted);">Opaque Server-Side Embed Tokens · Live Mirror Verification</span>
+    </div>
+
+    <div class="row" style="background:#0b0d16; padding:10px; border-radius:10px; border:1px solid var(--border);">
+      <span class="lbl">Drama Preset:</span>
+      <select id="presetSelect" onchange="applyPreset()">
+        <option value="215720" selected>Queen of Tears (K-Drama · 215720)</option>
+        <option value="230923">Lovely Runner (K-Drama · 230923)</option>
+        <option value="93405">Squid Game (K-Drama · 93405)</option>
+        <option value="253905">When the Phone Rings (K-Drama · 253905)</option>
+        <option value="99966">All of Us Are Dead (K-Drama · 99966)</option>
+        <option value="330613">The Rules (Thai Drama · 330613)</option>
+      </select>
+      <input type="number" id="tmdbInput" value="215720" style="width:95px;" placeholder="TMDB ID" />
+      <input type="number" id="seasonInput" value="1" min="1" style="width:70px;" title="Season" />
+      <input type="number" id="epInput" value="1" min="1" style="width:70px;" title="Episode" />
+      <button onclick="resolveDrama()" style="background:var(--accent); border-color:var(--accent); color:#fff;">
+        ⚡ Load VidSrc Servers
+      </button>
+    </div>
+
+    <div class="row">
+      <span class="lbl">Servers:</span>
+      <div id="serverBar" style="display:flex; flex-wrap:wrap; gap:8px;"></div>
+    </div>
+
+    <div class="player-box">
+      <iframe id="iframeEl" allowfullscreen allow="autoplay; encrypted-media; picture-in-picture" referrerpolicy="origin"></iframe>
+    </div>
+
+    <div class="log-box" id="logBox">Ready. Resolving VidSrc servers...</div>
+  </div>
+
+  <script>
+    const iframeEl = document.getElementById("iframeEl");
+    const logBox = document.getElementById("logBox");
+    let currentPayload = null;
+
+    function log(msg) {
+      const ts = new Date().toLocaleTimeString();
+      logBox.innerHTML = `[${ts}] ${msg}<br>` + logBox.innerHTML;
+    }
+
+    function applyPreset() {
+      document.getElementById("tmdbInput").value = document.getElementById("presetSelect").value;
+      resolveDrama();
+    }
+
+    async function resolveDrama() {
+      const tmdbId = document.getElementById("tmdbInput").value.trim();
+      const s = document.getElementById("seasonInput").value.trim() || "1";
+      const e = document.getElementById("epInput").value.trim() || "1";
+
+      document.getElementById("serverBar").innerHTML = "<span>Verifying VidSrc mirrors...</span>";
+      log(`⏳ Resolving VidSrc mirrors for TMDB ${tmdbId} S${s}E${e}...`);
+
+      try {
+        const res = await fetch(`/test-api/resolve/${tmdbId}?season=${s}&episode=${e}&refresh=true`);
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+
+        currentPayload = data;
+        document.getElementById("activeDramaLabel").textContent = `${data.title} · S${s}E${e}`;
+        const bar = document.getElementById("serverBar");
+        bar.innerHTML = "";
+
+        data.servers.forEach(srv => {
+          log(`   • <b>${srv.server_name}</b> -> working: <b>${srv.working}</b> (${srv.status_message})`);
+          const btn = document.createElement("button");
+          btn.id = `srv-${srv.provider_id}`;
+          btn.innerHTML = `<span class="dot ${srv.working ? 'dot-ok' : 'dot-warn'}"></span> ${srv.server_name}`;
+          btn.title = srv.status_message;
+          btn.onclick = () => selectServer(srv.provider_id);
+          bar.appendChild(btn);
+        });
+
+        const firstWorking = data.servers.find(x => x.working) || data.servers[0];
+        if (firstWorking) selectServer(firstWorking.provider_id);
+      } catch (err) {
+        log(`❌ Error: ${err.message}`);
+      }
+    }
+
+    function selectServer(providerId) {
+      if (!currentPayload) return;
+      document.querySelectorAll("#serverBar button").forEach(b => b.classList.remove("active"));
+      const activeBtn = document.getElementById(`srv-${providerId}`);
+      if (activeBtn) activeBtn.classList.add("active");
+
+      const srv = currentPayload.servers.find(s => s.provider_id === providerId);
+      if (!srv || !srv.embed_url) return;
+      iframeEl.src = srv.embed_url;
+      log(`▶️ Playing on <b>${srv.server_name}</b> via opaque server token`);
+    }
+
+    window.addEventListener("DOMContentLoaded", resolveDrama);
+  </script>
+</body>
+</html>

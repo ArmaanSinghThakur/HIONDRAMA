@@ -1,0 +1,19 @@
+# Block all environment secrets from entering Docker build context or image layers
+**/.env
+**/.env.*
+!**/.env.example
+*.pem
+*.key
+
+# Exclude Git history, virtual environments, and frontend node_modules
+.git
+.gitignore
+**/.venv
+**/venv
+**/__pycache__
+**/*.pyc
+**/node_modules
+**/.next
+**/.vercel
+**/*.log
+README.md

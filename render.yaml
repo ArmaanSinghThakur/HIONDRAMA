@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: hiondrama-backend
+    runtime: python
+    rootDir: backend
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: PYTHON_VERSION
+        value: "3.12.6"
+      - key: TMDB_API_KEY
+        sync: false
+      - key: OPENSUBTITLES_VIP_KEY
+        sync: false
+      - key: INTERNAL_API_SECRET
+        sync: false
+      - key: STREAM_FERNET_KEY
+        sync: false

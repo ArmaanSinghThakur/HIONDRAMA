@@ -1,0 +1,33 @@
+services:
+  hiondrama-backend:
+    container_name: hiondrama-backend
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    env_file:
+      - ./backend/.env
+    environment:
+      - HOST=0.0.0.0
+      - PORT=8086
+    dns:
+      - 8.8.8.8
+      - 1.1.1.1
+    networks:
+      - hiondrama-net
+    ports:
+      - "127.0.0.1:8086:8086"
+    volumes:
+      - ./backend/app:/app/app
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8086", "--timeout-keep-alive", "75"]
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: "1.50"
+          memory: 1G
+
+networks:
+  hiondrama-net:
+    driver: bridge
+    driver_opts:
+      com.docker.network.driver.mtu: "1280"

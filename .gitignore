@@ -1,0 +1,76 @@
+# ==========================================================
+# 1. ENVIRONMENT SECRETS & KEYS (NEVER COMMIT)
+# ==========================================================
+.env
+.env.*
+*.env
+backend/.env
+backend/.env.*
+frontend/.env
+frontend/.env.*
+
+# Explicitly allow safe placeholder templates
+!.env.example
+!backend/.env.example
+!frontend/.env.example
+
+# Certificates, private keys & credentials
+*.pem
+*.key
+*.crt
+*.p12
+secrets.*
+credentials.json
+
+# ==========================================================
+# 2. PYTHON / FASTAPI BACKEND ARTIFACTS
+# ==========================================================
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+env/
+ENV/
+backend/.venv/
+backend/wheels/
+*.whl
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.log
+
+# ==========================================================
+# 3. NEXT.JS / NODE FRONTEND ARTIFACTS
+# ==========================================================
+node_modules/
+frontend/node_modules/
+.next/
+frontend/.next/
+out/
+frontend/out/
+build/
+dist/
+.vercel/
+frontend/.vercel/
+.turbo/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+*.tsbuildinfo
+next-env.d.ts
+
+# ==========================================================
+# 4. OS & IDE METADATA
+# ==========================================================
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo

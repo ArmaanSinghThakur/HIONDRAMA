@@ -1,0 +1,17 @@
+# Never bake .env secrets into the backend Docker image
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Exclude local Windows virtualenv & bytecode caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+*.log
+.git/
