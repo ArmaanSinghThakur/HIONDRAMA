@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import "./globals.css";
 import Navbar from "@/components/layout/Navbar";
 import InteractiveCursor from "@/components/ui/InteractiveCursor";
+import { Analytics } from "@vercel/analytics/next";
 
 export const metadata: Metadata = {
   title: "HiOnDrama — Stream K-Drama, C-Drama, Thai & J-Drama in 1080p",
@@ -20,6 +21,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           <p className="font-semibold text-zinc-400">HiOnDrama — 1080p Asian Drama Cinema</p>
           <p className="mt-1">Server-Side BFF Architecture · K-Drama · C-Drama · Thai · J-Drama</p>
         </footer>
+        <Analytics />
       </body>
     </html>
   );
