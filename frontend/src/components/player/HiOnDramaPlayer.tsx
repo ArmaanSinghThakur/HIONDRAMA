@@ -1,692 +1,645 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import {
-  AlertCircle,
-  Captions,
-  CheckCircle2,
-  Columns2,
-  Download,
-  Expand,
-  Globe,
-  History,
-  Loader2,
-  Minimize,
-  Moon,
-  RefreshCw,
-  Server,
-  Sparkles,
-  Sun,
-  Tv,
-  Volume2,
-} from "lucide-react";
-import type { DramaDetail, StreamResolveResponse, StreamServer, SubtitleTrackOut } from "@/lib/types";
-import {
-  extractPlayerTelemetry,
-  formatSecondsToClock,
-  getDramaWatchProgress,
-  upsertWatchProgress,
-} from "@/lib/watch-history";
+import { AlertCircle, Captions, CheckCircle2, Loader2, RefreshCw, Upload, Volume2 } from "lucide-react";
+import type { StreamResolveResponse, StreamServer, SubtitleTrackOut } from "@/lib/types";
 
 interface Props {
   tmdbId: number;
   season: number;
   episode: number;
-  resumeTimeSec?: number;
-  dramaMeta?: DramaDetail | null;
-  episodeName?: string;
-  stillUrl?: string | null;
-  totalEpisodesInSeason?: number;
-  theaterWide?: boolean;
-  onToggleTheater?: () => void;
 }
 
-export default function HiOnDramaPlayer({
-  tmdbId,
-  season,
-  episode,
-  resumeTimeSec = 0,
-  dramaMeta = null,
-  episodeName = "",
-  stillUrl = null,
-  totalEpisodesInSeason = 16,
-  theaterWide = false,
-  onToggleTheater,
-}: Props) {
-  const viewportRef = useRef<HTMLDivElement | null>(null);
-  const lastSaveMsRef = useRef<number>(0);
-  const receivedLiveTelemetryRef = useRef<boolean>(false);
+interface ParsedCue {
+  start: number;
+  end: number;
+  text: string;
+}
+
+function parseTimecode(tc: string): number {
+  const clean = tc.trim().replace(",", ".");
+  const parts = clean.split(":");
+  if (parts.length === 3) {
+    return parseFloat(parts[0]) * 3600 + parseFloat(parts[1]) * 60 + parseFloat(parts[2]);
+  }
+  if (parts.length === 2) {
+    return parseFloat(parts[0]) * 60 + parseFloat(parts[1]);
+  }
+  return 0;
+}
+
+function parseVttOrSrt(rawText: string): ParsedCue[] {
+  const cues: ParsedCue[] = [];
+  if (!rawText || rawText.includes("<!DOCTYPE") || rawText.includes("<html")) return cues;
+  const lines = rawText.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i].trim();
+    if (line.includes("-->")) {
+      const [startStr, endPart] = line.split("-->");
+      const endStr = endPart.trim().split(/\s+/)[0];
+      const start = parseTimecode(startStr);
+      const end = parseTimecode(endStr);
+      const textLines: string[] = [];
+      i++;
+      while (i < lines.length && lines[i].trim() !== "" && !lines[i].includes("-->")) {
+        if (!/^\d+$/.test(lines[i].trim()) || (i + 1 < lines.length && !lines[i + 1].includes("-->"))) {
+          textLines.push(lines[i].trim());
+        } else {
+          break;
+        }
+        i++;
+      }
+      const text = textLines.join("<br/>").trim();
+      if (text && end > start) cues.push({ start, end, text });
+    } else {
+      i++;
+    }
+  }
+  return cues;
+}
+
+async function fetchDramaHqFromBrowser(
+  tmdbId: number,
+  season: number,
+  episode: number
+): Promise<any | null> {
+  const endpoints = [
+    `https://dramahq.tv/api/v1/extract/warm/tv/${tmdbId}/${season}/${episode}`,
+    `https://dramahq.tv/api/v1/extract/tv/${tmdbId}/${season}/${episode}`,
+  ];
+  for (const url of endpoints) {
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 9000);
+      const res = await fetch(url, {
+        method: "GET",
+        mode: "cors",
+        credentials: "omit",
+        referrerPolicy: "no-referrer",
+        headers: { Accept: "application/json, text/plain, */*" },
+        signal: ctrl.signal,
+      });
+      clearTimeout(timer);
+      if (res.ok) {
+        const json = await res.json();
+        const payload = json?.payload || json;
+        if (Array.isArray(payload?.audioLanguageGroups) && payload.audioLanguageGroups.length > 0) {
+          return payload;
+        }
+      }
+    } catch {
+      // Try next endpoint or fall back to backend resolver
+    }
+  }
+  return null;
+}
+
+export default function HiOnDramaPlayer({ tmdbId, season, episode }: Props) {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const hlsRef = useRef<any>(null);
+  const dashRef = useRef<any>(null);
 
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState("");
   const [retryCount, setRetryCount] = useState(0);
-  const [subLang, setSubLang] = useState<string>("en");
-  const [lightsOff, setLightsOff] = useState(false);
-  const [isFullscreen, setIsFullscreen] = useState(false);
-  const [targetRes, setTargetRes] = useState<"1080" | "720">("1080");
-  const [hdEnhancer, setHdEnhancer] = useState<boolean>(true);
-
   const [data, setData] = useState<StreamResolveResponse | null>(null);
+
+  const [selectedLangCode, setSelectedLangCode] = useState<string>("");
   const [selectedProviderId, setSelectedProviderId] = useState<string>("");
-  const [selectedSubTrackId, setSelectedSubTrackId] = useState<string>("");
-  const [subPreviewOpen, setSubPreviewOpen] = useState(false);
-  const [subPreviewLines, setSubPreviewLines] = useState<string[]>([]);
-  const [savedClock, setSavedClock] = useState<number>(resumeTimeSec);
+  const [hlsLevels, setHlsLevels] = useState<{ index: number; height: number; bitrate: number }[]>([]);
+  const [activeHlsLevel, setActiveHlsLevel] = useState<number>(-1);
+
+  const [subtitles, setSubtitles] = useState<(SubtitleTrackOut & { localText?: string })[]>([]);
+  const [selectedSubId, setSelectedSubId] = useState<string>("off");
+  const [parsedCues, setParsedCues] = useState<ParsedCue[]>([]);
+  const [activeCueHtml, setActiveCueHtml] = useState<string>("");
+  const [subDelaySec, setSubDelaySec] = useState<number>(0);
 
   const triggerRetry = useCallback(() => {
     setRetryCount((c) => c + 1);
-  }, []);
-
-  const persistProgress = useCallback(
-    (curSec: number, durSec: number, providerOverride?: string) => {
-      const resolvedTitle =
-        dramaMeta?.title || data?.title || `Drama #${tmdbId}`;
-      const badge = dramaMeta?.category_badge || "Asian Drama";
-
-      upsertWatchProgress({
-        tmdbId,
-        title: resolvedTitle,
-        categoryBadge: badge,
-        posterUrl: dramaMeta?.poster_url ?? null,
-        backdropUrl: dramaMeta?.backdrop_url ?? null,
-        stillUrl: stillUrl ?? dramaMeta?.backdrop_url ?? null,
-        season,
-        episode,
-        episodeName: episodeName || `Episode ${episode}`,
-        totalEpisodesInSeason,
-        currentTimeSec: curSec,
-        durationSec: durSec,
-        preferredProviderId: providerOverride ?? selectedProviderId,
-      });
-
-      if (curSec > 0) {
-        setSavedClock(Math.floor(curSec));
-      }
-    },
-    [
-      tmdbId,
-      dramaMeta,
-      data?.title,
-      stillUrl,
-      season,
-      episode,
-      episodeName,
-      totalEpisodesInSeason,
-      selectedProviderId,
-    ]
-  );
-
-  useEffect(() => {
-    const onFsChange = () => {
-      const fsEl =
-        document.fullscreenElement ||
-        (document as any).webkitFullscreenElement ||
-        null;
-      setIsFullscreen(Boolean(fsEl));
-    };
-    document.addEventListener("fullscreenchange", onFsChange);
-    document.addEventListener("webkitfullscreenchange", onFsChange);
-    return () => {
-      document.removeEventListener("fullscreenchange", onFsChange);
-      document.removeEventListener("webkitfullscreenchange", onFsChange);
-    };
-  }, []);
-
-  const toggleNativeFullscreen = useCallback(async () => {
-    const el = viewportRef.current as any;
-    if (!el) return;
-    const currentFs =
-      document.fullscreenElement || (document as any).webkitFullscreenElement;
-    try {
-      if (!currentFs) {
-        if (el.requestFullscreen) await el.requestFullscreen();
-        else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();
-      } else {
-        if (document.exitFullscreen) await document.exitFullscreen();
-        else if ((document as any).webkitExitFullscreen)
-          (document as any).webkitExitFullscreen();
-      }
-    } catch {}
   }, []);
 
   useEffect(() => {
     let active = true;
     setLoading(true);
     setErrorMsg("");
-    receivedLiveTelemetryRef.current = false;
+    setParsedCues([]);
+    setActiveCueHtml("");
+    setHlsLevels([]);
 
-    const existingHistory = getDramaWatchProgress(tmdbId);
-    const initialSec =
-      resumeTimeSec > 0
-        ? resumeTimeSec
-        : existingHistory &&
-          existingHistory.season === season &&
-          existingHistory.episode === episode
-        ? existingHistory.currentTimeSec
-        : 0;
-    setSavedClock(initialSec);
+    async function loadEpisodeStreams() {
+      try {
+        // 1. Extract directly in browser (passes Cloudflare automatically) & tokenize through FastAPI proxy
+        const browserExtracted = await fetchDramaHqFromBrowser(tmdbId, season, episode);
+        let res: Response;
 
-    fetch(
-      `/api/stream/resolve?tmdbId=${tmdbId}&season=${season}&episode=${episode}&subLang=${encodeURIComponent(subLang)}`
-    )
-      .then(async (res) => {
+        if (browserExtracted) {
+          res = await fetch("/api/stream/resolve", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              tmdb_id: tmdbId,
+              season,
+              episode,
+              payload: browserExtracted,
+            }),
+          });
+        } else {
+          // 2. Server-side fallback if browser CORS/extension blocked direct fetch
+          const refreshParam = retryCount > 0 ? "&refresh=true" : "";
+          res = await fetch(
+            `/api/stream/resolve?tmdbId=${tmdbId}&season=${season}&episode=${episode}${refreshParam}`
+          );
+        }
+
         const body = await res.json().catch(() => null);
         if (!res.ok) {
           throw new Error(body?.error || `Resolver status ${res.status}`);
         }
-        return body as StreamResolveResponse;
-      })
-      .then((payload) => {
         if (!active) return;
+
+        const payload = body as StreamResolveResponse;
         setData(payload);
+        setSubtitles(payload.subtitles || []);
 
-        // Always prioritize verified 1080p FHD nodes (HiOn Nova / Pulse / Zenith / Apex) over 480p/720p HiOn Alpha!
-        setSelectedProviderId((prev) => {
-          if (prev && payload.servers.some((s) => s.provider_id === prev)) {
-            return prev;
-          }
-          const savedProv = existingHistory?.preferredProviderId;
-          if (
-            savedProv &&
-            savedProv !== "hion-alpha" &&
-            payload.servers.some((s) => s.provider_id === savedProv && s.working)
-          ) {
-            return savedProv;
-          }
-          const first1080Working = payload.servers.find(
-            (s) => s.working && (s.max_resolution || 1080) >= 1080
-          );
-          const fallbackWorking =
-            first1080Working ||
-            payload.servers.find((s) => s.working) ||
-            payload.servers[0];
-          return fallbackWorking ? fallbackWorking.provider_id : "";
-        });
+        let initialLang = "";
+        if (payload.available_audio_languages.length > 0) {
+          const orig =
+            payload.available_audio_languages.find((l) => l.is_original) ||
+            payload.available_audio_languages[0];
+          initialLang = orig.language_code;
+          setSelectedLangCode(initialLang);
+        }
 
-        const defSub =
-          payload.subtitles.find((s) => s.default) ||
-          payload.subtitles.find((s) => s.language_code === subLang) ||
-          payload.subtitles[0];
-        setSelectedSubTrackId(defSub ? defSub.id : "");
-      })
-      .catch((err) => {
+        const initialGroup = payload.audio_groups.find((g) => g.language_code === initialLang);
+        const preferred =
+          initialGroup?.servers.find((s) => s.working) ||
+          payload.servers.find((s) => s.kind === "native" && s.working) ||
+          payload.servers.find((s) => s.working) ||
+          payload.servers[0];
+
+        if (preferred) {
+          setSelectedProviderId(preferred.provider_id);
+        }
+      } catch (err: any) {
         if (!active) return;
-        setErrorMsg(err?.message || "Unable to load HiOn streaming nodes");
-      })
-      .finally(() => {
+        setErrorMsg(err?.message || "Unable to resolve streams");
+      } finally {
         if (active) setLoading(false);
-      });
+      }
+    }
+
+    loadEpisodeStreams();
 
     return () => {
       active = false;
     };
-  }, [tmdbId, season, episode, subLang, retryCount, resumeTimeSec]);
+  }, [tmdbId, season, episode, retryCount]);
+
+  const activeAudioGroup = data?.audio_groups.find((g) => g.language_code === selectedLangCode);
+
+  const displayedServers: StreamServer[] = React.useMemo(() => {
+    if (!data) return [];
+    const groupServers = activeAudioGroup?.servers || [];
+    const byId = new Map<string, StreamServer>();
+    for (const s of data.servers) byId.set(s.provider_id, s);
+    for (const gs of groupServers) byId.set(gs.provider_id, gs);
+    return Array.from(byId.values());
+  }, [data, activeAudioGroup]);
+
+  const activeServer: StreamServer | undefined =
+    displayedServers.find((s) => s.provider_id === selectedProviderId) ||
+    displayedServers.find((s) => s.working) ||
+    displayedServers[0];
+
+  const handleSelectAudioLanguage = (langCode: string) => {
+    setSelectedLangCode(langCode);
+    const targetGroup = data?.audio_groups.find((g) => g.language_code === langCode);
+    if (targetGroup && targetGroup.servers.length > 0) {
+      const keepCurrent = targetGroup.servers.find((s) => s.provider_id === selectedProviderId && s.working);
+      if (!keepCurrent) {
+        setSelectedProviderId(targetGroup.servers[0].provider_id);
+      }
+    }
+  };
 
   useEffect(() => {
-    if (!data || !selectedProviderId) return;
-    const existing = getDramaWatchProgress(tmdbId);
-    const startSec =
-      resumeTimeSec > 0
-        ? resumeTimeSec
-        : existing && existing.season === season && existing.episode === episode
-        ? existing.currentTimeSec
-        : 0;
-    const durSec =
-      existing && existing.season === season && existing.episode === episode && existing.durationSec > 0
-        ? existing.durationSec
-        : 3600;
-
-    persistProgress(startSec, durSec, selectedProviderId);
-  }, [data?.tmdb_id, season, episode, selectedProviderId]);
+    if (!subtitles.length || !activeServer || activeServer.kind === "embed") return;
+    const providerMatch = subtitles.find(
+      (s) => s.matches_provider === activeServer.provider_id && s.language_code.startsWith("en")
+    );
+    const anyEnglish = subtitles.find((s) => s.language_code.startsWith("en"));
+    const chosen = providerMatch || anyEnglish || subtitles[0];
+    if (chosen) {
+      setSelectedSubId(chosen.id);
+    }
+  }, [activeServer?.provider_id, subtitles.length]);
 
   useEffect(() => {
-    const onMessage = (event: MessageEvent) => {
-      if (event.origin === window.location.origin) return;
-      const telemetry = extractPlayerTelemetry(event.data);
-      if (!telemetry) return;
-
-      receivedLiveTelemetryRef.current = true;
-      const now = Date.now();
-      if (now - lastSaveMsRef.current < 4000) return;
-      lastSaveMsRef.current = now;
-
-      persistProgress(telemetry.currentTime, telemetry.duration);
-    };
-
-    window.addEventListener("message", onMessage);
-    return () => window.removeEventListener("message", onMessage);
-  }, [persistProgress]);
-
-  useEffect(() => {
-    if (loading || errorMsg) return;
-    const fallbackTimer = setInterval(() => {
-      if (receivedLiveTelemetryRef.current || document.hidden) return;
-      const existing = getDramaWatchProgress(tmdbId);
-      const baseSec =
-        existing && existing.season === season && existing.episode === episode
-          ? existing.currentTimeSec
-          : 0;
-      const estDuration = 3600;
-      const nextSec = Math.min(estDuration - 60, baseSec + 15);
-      persistProgress(nextSec, estDuration);
-    }, 15000);
-
-    return () => clearInterval(fallbackTimer);
-  }, [loading, errorMsg, tmdbId, season, episode, persistProgress]);
-
-  const activeServer: StreamServer | undefined = data?.servers.find(
-    (s) => s.provider_id === selectedProviderId
-  );
-
-  const activeSubtitle: SubtitleTrackOut | undefined = data?.subtitles.find(
-    (s) => s.id === selectedSubTrackId
-  );
-
-  useEffect(() => {
-    if (!subPreviewOpen || !activeSubtitle) return;
     let active = true;
-    setSubPreviewLines(["Loading decrypted WebVTT cues from server..."]);
-    fetch(activeSubtitle.url)
+    setParsedCues([]);
+    setActiveCueHtml("");
+
+    if (selectedSubId === "off") return;
+    const track = subtitles.find((s) => s.id === selectedSubId);
+    if (!track) return;
+
+    if (track.localText) {
+      setParsedCues(parseVttOrSrt(track.localText));
+      return;
+    }
+
+    fetch(track.url)
       .then((r) => r.text())
       .then((txt) => {
         if (!active) return;
-        const lines = txt
-          .split("\n")
-          .map((l) => l.trim())
-          .filter((l) => l && l !== "WEBVTT" && !/^\d+$/.test(l))
-          .slice(0, 14);
-        setSubPreviewLines(lines.length ? lines : ["Subtitle file empty"]);
+        setParsedCues(parseVttOrSrt(txt));
       })
-      .catch(() => {
-        if (active) setSubPreviewLines(["Failed to preview subtitle file"]);
-      });
+      .catch(() => {});
+
     return () => {
       active = false;
     };
-  }, [subPreviewOpen, activeSubtitle]);
+  }, [selectedSubId, subtitles]);
 
-  const handleResolutionPreset = (mode: "1080" | "720") => {
-    setTargetRes(mode);
-    if (!data) return;
-    if (mode === "1080") {
-      // Ensure we are on a verified 1080p FHD node (not 480p/720p HiOn Alpha)
-      if (!activeServer || (activeServer.max_resolution || 1080) < 1080) {
-        const fhdNode = data.servers.find(
-          (s) => s.working && (s.max_resolution || 1080) >= 1080
-        );
-        if (fhdNode) handleSelectServer(fhdNode.provider_id);
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+
+    const updateCue = () => {
+      if (!parsedCues.length) {
+        setActiveCueHtml("");
+        return;
       }
-    } else {
-      const saverNode = data.servers.find((s) => s.provider_id === "hion-alpha" && s.working);
-      if (saverNode) handleSelectServer(saverNode.provider_id);
+      const t = video.currentTime - subDelaySec;
+      for (let i = 0; i < parsedCues.length; i++) {
+        const c = parsedCues[i];
+        if (t >= c.start && t <= c.end) {
+          setActiveCueHtml(c.text);
+          return;
+        }
+      }
+      setActiveCueHtml("");
+    };
+
+    video.addEventListener("timeupdate", updateCue);
+    video.addEventListener("seeked", updateCue);
+    return () => {
+      video.removeEventListener("timeupdate", updateCue);
+      video.removeEventListener("seeked", updateCue);
+    };
+  }, [parsedCues, subDelaySec]);
+
+  useEffect(() => {
+    const videoEl = videoRef.current;
+    if (!videoEl || !activeServer || activeServer.kind !== "native" || !activeServer.manifest_url) {
+      return;
     }
+
+    const streamUrl = activeServer.manifest_url;
+    setHlsLevels([]);
+    setActiveHlsLevel(-1);
+
+    if (hlsRef.current) {
+      hlsRef.current.destroy();
+      hlsRef.current = null;
+    }
+    if (dashRef.current) {
+      dashRef.current.reset();
+      dashRef.current = null;
+    }
+
+    let cancelled = false;
+
+    async function bootEngine() {
+      if (!videoEl || !activeServer) return;
+
+      if (activeServer.format === "hls") {
+        const Hls = (await import("hls.js")).default;
+        if (cancelled) return;
+
+        if (Hls.isSupported()) {
+          const hls = new Hls({
+            enableWorker: true,
+            startFragPrefetch: true,
+            maxBufferLength: 60,
+            maxMaxBufferLength: 120,
+            backBufferLength: 45,
+          });
+          hlsRef.current = hls;
+          hls.loadSource(streamUrl);
+          hls.attachMedia(videoEl);
+
+          hls.on(Hls.Events.MANIFEST_PARSED, (_: any, manifest: any) => {
+            if (cancelled) return;
+            const lvls = (manifest.levels || []).map((l: any, idx: number) => ({
+              index: idx,
+              height: l.height || (idx + 1) * 240,
+              bitrate: l.bitrate || 0,
+            }));
+            setHlsLevels(lvls);
+
+            const hd1080 = lvls.find((l: any) => l.height === 1080);
+            if (hd1080) {
+              hls.currentLevel = hd1080.index;
+              setActiveHlsLevel(hd1080.index);
+            }
+            videoEl.play().catch(() => {});
+          });
+
+          hls.on(Hls.Events.ERROR, (_: any, errData: any) => {
+            if (errData.fatal) {
+              if (errData.type === Hls.ErrorTypes.NETWORK_ERROR) {
+                hls.startLoad();
+              } else if (errData.type === Hls.ErrorTypes.MEDIA_ERROR) {
+                hls.recoverMediaError();
+              }
+            }
+          });
+        } else if (videoEl.canPlayType("application/vnd.apple.mpegurl")) {
+          videoEl.src = streamUrl;
+          videoEl.play().catch(() => {});
+        }
+      } else if (activeServer.format === "dash") {
+        const dashMod: any = await import("dashjs");
+        if (cancelled) return;
+        const dashjs = dashMod.default || dashMod;
+        const player = dashjs.MediaPlayer().create();
+        dashRef.current = player;
+        player.initialize(videoEl, streamUrl, true);
+      } else if (activeServer.format === "mp4") {
+        videoEl.src = streamUrl;
+        videoEl.play().catch(() => {});
+      }
+    }
+
+    bootEngine();
+
+    return () => {
+      cancelled = true;
+      if (hlsRef.current) {
+        hlsRef.current.destroy();
+        hlsRef.current = null;
+      }
+      if (dashRef.current) {
+        dashRef.current.reset();
+        dashRef.current = null;
+      }
+    };
+  }, [activeServer?.provider_id, activeServer?.manifest_url, activeServer?.format, selectedLangCode]);
+
+  const handleLocalSubtitleUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const id = `local-${Date.now()}`;
+      const newSub = {
+        id,
+        label: `Local: ${file.name}`,
+        language_code: "en",
+        provider_id: "local",
+        matches_provider: activeServer?.provider_id || "kisskh",
+        default: true,
+        url: "",
+        localText: String(reader.result || ""),
+      };
+      setSubtitles((prev) => [newSub, ...prev]);
+      setSelectedSubId(id);
+    };
+    reader.readAsText(file);
   };
 
-  const switchToMultiAudioServer = () => {
-    if (!data) return;
-    const multiAudioNode = data.servers.find((s) => s.supports_audio_switch && s.working);
-    if (multiAudioNode) {
-      handleSelectServer(multiAudioNode.provider_id);
-    }
-  };
-
-  const handleSelectServer = (providerId: string) => {
-    setSelectedProviderId(providerId);
-    const chosen = data?.servers.find((s) => s.provider_id === providerId);
-    if (chosen) {
-      setTargetRes((chosen.max_resolution || 1080) >= 1080 ? "1080" : "720");
-    }
-    const existing = getDramaWatchProgress(tmdbId);
-    persistProgress(
-      existing?.currentTimeSec || savedClock || 0,
-      existing?.durationSec || 3600,
-      providerId
-    );
+  const switchHlsQuality = (lvlIndex: number) => {
+    if (!hlsRef.current) return;
+    hlsRef.current.currentLevel = lvlIndex;
+    setActiveHlsLevel(lvlIndex);
   };
 
   return (
-    <>
-      {lightsOff && (
-        <div
-          onClick={() => setLightsOff(false)}
-          className="fixed inset-0 z-40 bg-black/88 backdrop-blur-sm transition-opacity"
-        />
-      )}
-
-      <div
-        className={`relative ${
-          lightsOff ? "z-50" : "z-10"
-        } w-full rounded-2xl border border-white/10 bg-gradient-to-b from-[#111524] to-[#0b0d16] p-4 sm:p-5 shadow-[0_25px_70px_rgba(0,0,0,0.75)]`}
-      >
-        {/* Row 1: Masked 1080p HiOn Server Cards + Resolution Lock & Cinema Controls */}
-        <div className="mb-3.5 flex flex-col gap-3 border-b border-white/10 pb-3.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <span className="inline-flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-zinc-300">
-                <Server className="h-4 w-4 text-rose-400" />
-                1080p Streaming Nodes
-              </span>
-
-              {/* 1080p Full HD Priority Toggle */}
-              <div className="inline-flex items-center rounded-lg border border-white/10 bg-black/45 p-0.5">
-                <button
-                  onClick={() => handleResolutionPreset("1080")}
-                  className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-extrabold transition cursor-pointer ${
-                    targetRes === "1080"
-                      ? "bg-emerald-500 text-zinc-950 shadow"
-                      : "text-zinc-400 hover:text-white"
-                  }`}
-                >
-                  <Tv className="h-3 w-3" />
-                  1080p Full HD
-                </button>
-                <button
-                  onClick={() => handleResolutionPreset("720")}
-                  className={`rounded-md px-2.5 py-1 text-[11px] font-bold transition cursor-pointer ${
-                    targetRes === "720"
-                      ? "bg-zinc-700 text-white"
-                      : "text-zinc-400 hover:text-white"
-                  }`}
-                >
-                  Data Saver
-                </button>
-              </div>
-
-              {/* Crisp HD Contrast/Sharpness Enhancer for High-DPI Displays */}
+    <div className="w-full rounded-2xl border border-white/10 bg-[#0d101a] p-4 shadow-2xl">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs font-bold uppercase tracking-wider text-zinc-400">
+            Servers:
+          </span>
+          {displayedServers.map((srv) => {
+            const isSelected = activeServer?.provider_id === srv.provider_id;
+            return (
               <button
-                onClick={() => setHdEnhancer((v) => !v)}
-                title="Enhances micro-contrast and clarity on 2K/Retina screens"
-                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-bold transition cursor-pointer ${
-                  hdEnhancer
-                    ? "border-rose-500/45 bg-rose-500/15 text-rose-300"
-                    : "border-white/10 bg-zinc-900 text-zinc-400 hover:text-white"
+                key={srv.provider_id}
+                onClick={() => setSelectedProviderId(srv.provider_id)}
+                title={srv.status_message}
+                className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-bold transition cursor-pointer ${
+                  isSelected
+                    ? "bg-rose-500 text-white shadow-lg shadow-rose-500/25"
+                    : "border border-white/10 bg-zinc-900 text-zinc-300 hover:bg-zinc-800"
                 }`}
               >
-                <Sparkles className="h-3 w-3" />
-                HD Clarity {hdEnhancer ? "ON" : "OFF"}
-              </button>
-
-              {savedClock > 10 && (
-                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-bold text-emerald-300">
-                  <History className="h-3 w-3" />
-                  {formatSecondsToClock(savedClock)}
-                </span>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                onClick={() => setLightsOff((v) => !v)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-zinc-900/90 px-3 py-1.5 text-xs font-bold text-zinc-300 transition hover:border-rose-500/40 hover:text-white cursor-pointer"
-              >
-                {lightsOff ? <Sun className="h-3.5 w-3.5 text-amber-400" /> : <Moon className="h-3.5 w-3.5" />}
-                {lightsOff ? "Lights On" : "Lights Off"}
-              </button>
-
-              {onToggleTheater && (
-                <button
-                  onClick={onToggleTheater}
-                  className="hidden lg:inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-zinc-900/90 px-3 py-1.5 text-xs font-bold text-zinc-300 transition hover:border-rose-500/40 hover:text-white cursor-pointer"
-                >
-                  <Columns2 className="h-3.5 w-3.5" />
-                  {theaterWide ? "Default View" : "Theater Mode"}
-                </button>
-              )}
-
-              <button
-                onClick={toggleNativeFullscreen}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-rose-500 px-3.5 py-1.5 text-xs font-extrabold text-white shadow-md shadow-rose-500/25 transition hover:bg-rose-600 cursor-pointer"
-              >
-                {isFullscreen ? (
-                  <>
-                    <Minimize className="h-3.5 w-3.5" />
-                    Exit Fullscreen
-                  </>
-                ) : (
-                  <>
-                    <Expand className="h-3.5 w-3.5" />
-                    Fullscreen
-                  </>
-                )}
-              </button>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-2.5">
-            {(data?.servers || []).map((srv) => {
-              const isSelected = selectedProviderId === srv.provider_id;
-              const isFhd = (srv.max_resolution || 1080) >= 1080;
-              return (
-                <button
-                  key={srv.provider_id}
-                  onClick={() => handleSelectServer(srv.provider_id)}
-                  title={srv.status_message}
-                  className={`group flex flex-col items-start rounded-xl border px-3.5 py-2.5 text-left transition-all duration-200 hover:-translate-y-0.5 cursor-pointer ${
-                    isSelected
-                      ? "border-rose-500 bg-rose-500/15 shadow-lg shadow-rose-500/15"
-                      : "border-white/10 bg-zinc-900/75 hover:border-white/25 hover:bg-zinc-900"
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    srv.working ? "bg-emerald-400" : "bg-amber-400"
                   }`}
-                >
-                  <div className="flex w-full items-center justify-between gap-2">
-                    <span className="text-xs sm:text-sm font-extrabold text-white">
-                      {srv.server_name}
-                    </span>
-                    <div className="flex items-center gap-1.5">
-                      {isFhd && (
-                        <span className="rounded bg-emerald-500/20 border border-emerald-400/30 px-1.5 py-0.2 text-[9px] font-black text-emerald-300">
-                          1080P
-                        </span>
-                      )}
-                      <span
-                        className={`h-2.5 w-2.5 shrink-0 rounded-full ${
-                          srv.working
-                            ? "bg-emerald-400 shadow-[0_0_8px_#34d399]"
-                            : "bg-amber-400"
-                        }`}
-                      />
-                    </div>
-                  </div>
-                  <span
-                    className={`mt-1 text-[10px] font-bold uppercase tracking-wide ${
-                      isSelected ? "text-rose-300" : "text-zinc-400"
-                    }`}
-                  >
-                    {srv.badge}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+                />
+                <span>{srv.server_name}</span>
+                <span className="rounded bg-black/30 px-1.5 py-0.5 text-[10px] uppercase">
+                  {srv.format}
+                </span>
+              </button>
+            );
+          })}
         </div>
 
-        {/* Row 2: Honest Audio / Language System + Fetched Server-Side Subtitles */}
-        <div className="mb-3.5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/5 bg-black/35 px-3.5 py-2.5">
-          <div className="flex flex-wrap items-center gap-2">
-            <Volume2 className="h-4 w-4 text-rose-400 shrink-0" />
-            <span className="text-xs font-bold text-zinc-300">Audio:</span>
+        <div className="flex items-center gap-2">
+          <Volume2 className="h-4 w-4 text-zinc-400" />
+          {data && data.available_audio_languages.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-xs text-zinc-400">Audio:</span>
+              {data.available_audio_languages.map((lang) => (
+                <button
+                  key={lang.language_code}
+                  onClick={() => handleSelectAudioLanguage(lang.language_code)}
+                  className={`rounded-lg px-2.5 py-1 text-xs font-bold transition cursor-pointer ${
+                    selectedLangCode === lang.language_code
+                      ? "bg-rose-500/20 text-rose-300 border border-rose-500/40"
+                      : "bg-zinc-900 text-zinc-400 hover:text-white"
+                  }`}
+                >
+                  {lang.label}
+                  {lang.is_original ? " (Original)" : ""}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <span className="text-xs italic text-zinc-400">
+              {activeServer?.kind === "embed"
+                ? "Embedded server — audio controlled inside player"
+                : "Original server audio"}
+            </span>
+          )}
+        </div>
+      </div>
 
-            {(data?.available_audio_languages || []).map((lang) => (
-              <span
-                key={lang.language_code}
-                className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-xs font-bold text-emerald-300"
-              >
-                {lang.label}
-                {lang.is_original ? " (Original)" : ""}
-              </span>
-            ))}
-
-            {activeServer?.supports_audio_switch ? (
-              <span className="rounded-md border border-sky-400/30 bg-sky-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-sky-300">
-                1080p &amp; Multi-Audio Ready (Click ⚙️ inside player to lock 1080p)
-              </span>
-            ) : (
+      {activeServer?.kind === "native" && (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-3 border-t border-white/5 pt-3">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-xs font-semibold text-zinc-400 mr-1">Quality:</span>
+            <button
+              onClick={() => switchHlsQuality(-1)}
+              className={`rounded-lg px-2.5 py-1 text-xs font-bold cursor-pointer ${
+                activeHlsLevel === -1
+                  ? "bg-emerald-500 text-zinc-950"
+                  : "bg-zinc-900 text-zinc-300 hover:bg-zinc-800"
+              }`}
+            >
+              Auto
+            </button>
+            {hlsLevels.map((lvl) => (
               <button
-                onClick={switchToMultiAudioServer}
-                className="inline-flex items-center gap-1 rounded-md border border-white/10 bg-zinc-800/90 px-2.5 py-0.5 text-[11px] font-semibold text-zinc-300 hover:border-rose-400 hover:text-white cursor-pointer"
+                key={lvl.index}
+                onClick={() => switchHlsQuality(lvl.index)}
+                className={`rounded-lg px-2.5 py-1 text-xs font-bold cursor-pointer ${
+                  activeHlsLevel === lvl.index
+                    ? "bg-emerald-500 text-zinc-950"
+                    : "bg-zinc-900 text-zinc-300 hover:bg-zinc-800"
+                }`}
               >
-                <Globe className="h-3 w-3 text-rose-400" />
-                Switch to HiOn Nova or Pulse for 1080p + Multi-Audio
+                {lvl.height}p{lvl.height === 1080 ? " HD" : ""}
               </button>
-            )}
+            ))}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <Captions className="h-4 w-4 text-rose-400 shrink-0" />
-            <span className="text-xs font-bold text-zinc-300">CC Lang:</span>
+            <Captions className="h-4 w-4 text-rose-400" />
             <select
-              value={subLang}
-              onChange={(e) => setSubLang(e.target.value)}
-              className="rounded-lg border border-white/15 bg-zinc-900 px-2.5 py-1 text-xs font-bold text-white outline-none focus:border-rose-400"
+              value={selectedSubId}
+              onChange={(e) => setSelectedSubId(e.target.value)}
+              className="rounded-lg border border-white/10 bg-zinc-900 px-2.5 py-1 text-xs font-semibold text-zinc-100 outline-none focus:border-rose-400"
             >
-              {(data?.subtitle_language_options || [
-                { language_code: "en", label: "English" },
-                { language_code: "hi", label: "Hindi" },
-                { language_code: "id", label: "Indonesian" },
-                { language_code: "es", label: "Spanish" },
-                { language_code: "ar", label: "Arabic" },
-              ]).map((opt) => (
-                <option key={opt.language_code} value={opt.language_code}>
-                  {opt.label}
+              <option value="off">Subtitles: Off</option>
+              {subtitles.map((sub) => (
+                <option key={sub.id} value={sub.id}>
+                  {sub.label}
+                  {sub.matches_provider === activeServer.provider_id ? " ★ Synced" : ""}
                 </option>
               ))}
             </select>
 
-            {data && data.subtitles.length > 0 && (
-              <>
-                <select
-                  value={selectedSubTrackId}
-                  onChange={(e) => setSelectedSubTrackId(e.target.value)}
-                  className="max-w-[180px] rounded-lg border border-white/15 bg-zinc-900 px-2.5 py-1 text-xs font-semibold text-zinc-200 outline-none focus:border-rose-400"
-                >
-                  {data.subtitles.map((st) => (
-                    <option key={st.id} value={st.id}>
-                      {st.label} ({st.language_code.toUpperCase()})
-                    </option>
-                  ))}
-                </select>
+            <button
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-zinc-900 px-2.5 py-1 text-xs font-semibold text-zinc-300 hover:bg-zinc-800 cursor-pointer"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              .SRT/.VTT
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".srt,.vtt"
+              onChange={handleLocalSubtitleUpload}
+              className="hidden"
+            />
 
-                {activeSubtitle && (
-                  <a
-                    href={activeSubtitle.url}
-                    download={`HiOnDrama-S${season}E${episode}-${activeSubtitle.language_code}.vtt`}
-                    title="Download WebVTT file (or load via player CC -> Upload Subtitle)"
-                    className="inline-flex items-center gap-1 rounded-lg border border-rose-500/35 bg-rose-500/15 px-2.5 py-1 text-xs font-bold text-rose-300 transition hover:bg-rose-500 hover:text-white"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    .VTT ({data.subtitles.length})
-                  </a>
-                )}
-
+            {selectedSubId !== "off" && (
+              <div className="flex items-center gap-1 rounded-lg border border-white/10 bg-black/40 px-2 py-0.5 text-[11px]">
                 <button
-                  onClick={() => setSubPreviewOpen((o) => !o)}
-                  className="rounded-lg border border-white/10 bg-zinc-900 px-2.5 py-1 text-[11px] font-bold text-zinc-300 hover:text-white cursor-pointer"
+                  onClick={() => setSubDelaySec((d) => Math.round((d - 0.5) * 10) / 10)}
+                  className="px-1.5 font-bold text-zinc-300 hover:text-white cursor-pointer"
                 >
-                  {subPreviewOpen ? "Hide Cues" : "Verify Cues"}
+                  -0.5s
                 </button>
-              </>
+                <span className="font-mono text-emerald-400">
+                  {subDelaySec >= 0 ? `+${subDelaySec.toFixed(1)}s` : `${subDelaySec.toFixed(1)}s`}
+                </span>
+                <button
+                  onClick={() => setSubDelaySec((d) => Math.round((d + 0.5) * 10) / 10)}
+                  className="px-1.5 font-bold text-zinc-300 hover:text-white cursor-pointer"
+                >
+                  +0.5s
+                </button>
+              </div>
             )}
           </div>
         </div>
+      )}
 
-        {subPreviewOpen && activeSubtitle && (
-          <div className="mb-3.5 rounded-xl border border-emerald-500/25 bg-black/60 p-3 text-xs text-emerald-200 font-mono max-h-36 overflow-y-auto">
-            <p className="mb-1 font-sans font-bold text-emerald-400">
-              Server-Fetched WebVTT Track: {activeSubtitle.label} {activeSubtitle.release ? `(${activeSubtitle.release})` : ""} — Load inside player CC or download .VTT
+      <div className="relative aspect-video w-full overflow-hidden rounded-xl bg-black border border-white/10">
+        {loading ? (
+          <div className="flex h-full w-full flex-col items-center justify-center gap-3 text-zinc-300">
+            <Loader2 className="h-8 w-8 animate-spin text-rose-500" />
+            <p className="text-xs sm:text-sm font-semibold">
+              Extracting KissKH & MovieBox streams and encrypting proxy tokens...
             </p>
-            {subPreviewLines.map((ln, idx) => (
-              <div key={idx} className="text-[11px] text-zinc-300">
-                {ln}
-              </div>
-            ))}
           </div>
-        )}
-
-        {/* Responsive 16:9 Cinema Viewport (data-cursor-hide restores standard OS cursor over video controls) */}
-        <div
-          ref={viewportRef}
-          data-cursor-hide="true"
-          className={`group/vp relative w-full overflow-hidden bg-black ${
-            isFullscreen
-              ? "h-screen w-screen rounded-none border-0"
-              : "aspect-video rounded-xl border border-white/10 shadow-inner"
-          }`}
-        >
-          {loading ? (
-            <div className="flex h-full w-full flex-col items-center justify-center gap-3 text-zinc-300">
-              <Loader2 className="h-9 w-9 animate-spin text-rose-500" />
-              <p className="text-xs sm:text-sm font-bold tracking-wide">
-                Connecting to {activeServer?.server_name || "HiOn"} 1080p Full HD node...
-              </p>
-            </div>
-          ) : errorMsg ? (
-            <div className="flex h-full w-full flex-col items-center justify-center gap-3 p-6 text-center text-rose-300">
-              <AlertCircle className="h-8 w-8" />
-              <p className="max-w-lg text-xs sm:text-sm font-bold">{errorMsg}</p>
-              <button
-                onClick={triggerRetry}
-                className="inline-flex items-center gap-2 rounded-full bg-rose-500 px-5 py-2 text-xs font-extrabold text-white hover:bg-rose-600 cursor-pointer"
-              >
-                <RefreshCw className="h-3.5 w-3.5" />
-                Reconnect Nodes
-              </button>
-            </div>
-          ) : activeServer?.embed_url ? (
-            <>
-              <iframe
-                key={`${activeServer.provider_id}-${tmdbId}-${season}-${episode}-${subLang}-${targetRes}`}
-                src={
-                  resumeTimeSec > 15 &&
-                  (activeServer.provider_id === "hion-nova" ||
-                    activeServer.provider_id === "hion-pulse")
-                    ? `${activeServer.embed_url}?startAt=${resumeTimeSec}`
-                    : activeServer.embed_url
-                }
-                className={`h-full w-full border-0 transition-[filter] duration-300 ${
-                  hdEnhancer ? "contrast-[1.04] saturate-[1.06]" : ""
-                }`}
-                allowFullScreen={true}
-                referrerPolicy="origin"
-                allow="autoplay *; fullscreen *; encrypted-media *; picture-in-picture *; gyroscope *; accelerometer *"
-              />
-
-              {isFullscreen && (
-                <button
-                  onClick={toggleNativeFullscreen}
-                  className="absolute right-4 top-4 z-50 inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-black/75 px-3.5 py-1.5 text-xs font-extrabold text-white opacity-0 backdrop-blur-md transition-opacity group-hover/vp:opacity-100 hover:bg-rose-500 cursor-pointer"
-                >
-                  <Minimize className="h-3.5 w-3.5" />
-                  Exit Fullscreen (Esc)
-                </button>
-              )}
-            </>
-          ) : (
-            <div className="flex h-full w-full flex-col items-center justify-center gap-2 p-6 text-center text-zinc-400">
-              <AlertCircle className="h-7 w-7 text-amber-400" />
-              <p className="text-sm font-bold text-zinc-200">
-                Choose a 1080p streaming node above to begin playback.
-              </p>
-            </div>
-          )}
-        </div>
-
-        {/* Footer Health & 1080p Gear Hint Bar */}
-        {activeServer && (
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-400">
-            <span className="inline-flex items-center gap-1.5">
-              <CheckCircle2
-                className={`h-3.5 w-3.5 ${
-                  activeServer.working ? "text-emerald-400" : "text-amber-400"
-                }`}
-              />
-              <strong className="text-zinc-200">{activeServer.server_name}:</strong>{" "}
-              {activeServer.status_message}
-            </span>
-            <span>
-              Tip: If adaptive bitrate starts at 720p on slow Wi-Fi, click ⚙️ inside player → select <strong>1080p</strong>
-            </span>
+        ) : errorMsg ? (
+          <div className="flex h-full w-full flex-col items-center justify-center gap-3 p-6 text-center text-rose-300">
+            <AlertCircle className="h-8 w-8" />
+            <p className="max-w-lg text-xs sm:text-sm font-bold">{errorMsg}</p>
+            <button
+              onClick={triggerRetry}
+              className="inline-flex items-center gap-2 rounded-full bg-rose-500 px-4 py-2 text-xs font-extrabold text-white hover:bg-rose-600 cursor-pointer"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Retry Stream Resolver
+            </button>
+          </div>
+        ) : activeServer?.kind === "native" && activeServer.working && activeServer.manifest_url ? (
+          <>
+            <video
+              ref={videoRef}
+              controls
+              playsInline
+              className="h-full w-full object-contain"
+            />
+            {activeCueHtml && (
+              <div className="pointer-events-none absolute inset-x-6 bottom-14 z-30 flex justify-center text-center">
+                <div
+                  className="max-w-[90%] rounded-lg bg-black/80 px-4 py-1.5 text-sm sm:text-lg md:text-xl font-bold text-white shadow-lg border border-white/10"
+                  dangerouslySetInnerHTML={{ __html: activeCueHtml }}
+                />
+              </div>
+            )}
+          </>
+        ) : activeServer?.kind === "embed" && activeServer.embed_url ? (
+          <iframe
+            src={activeServer.embed_url}
+            className="h-full w-full border-0"
+            allowFullScreen
+            allow="autoplay; encrypted-media; picture-in-picture"
+          />
+        ) : (
+          <div className="flex h-full w-full flex-col items-center justify-center gap-3 p-6 text-center">
+            <AlertCircle className="h-7 w-7 text-amber-400" />
+            <p className="text-sm font-bold text-zinc-200">
+              {activeServer?.status_message || "Selected server is currently on standby."}
+            </p>
+            <p className="text-xs text-zinc-400">
+              Switch to another verified green server button above to continue watching immediately.
+            </p>
           </div>
         )}
       </div>
-    </>
+
+      {activeServer && (
+        <div className="mt-2.5 flex items-center justify-between text-[11px] text-zinc-400">
+          <span className="inline-flex items-center gap-1.5">
+            <CheckCircle2
+              className={`h-3.5 w-3.5 ${
+                activeServer.working ? "text-emerald-400" : "text-amber-400"
+              }`}
+            />
+            {activeServer.server_name}: {activeServer.status_message}
+          </span>
+          <button
+            onClick={triggerRetry}
+            className="inline-flex items-center gap-1 text-zinc-400 hover:text-white cursor-pointer"
+          >
+            <RefreshCw className="h-3 w-3" /> Re-check Servers
+          </button>
+        </div>
+      )}
+    </div>
   );
 }

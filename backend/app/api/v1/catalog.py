@@ -33,13 +33,13 @@ async def get_category_page(
     page: int = Query(1, ge=1, le=50),
     country: Optional[str] = Query(None, min_length=2, max_length=3),
 ) -> CategoryRail:
-    canonical_slug = normalize_canonical_text(slug, max_len=32).casefold()
+    canonical_slug = normalize_canonical_text(slug)[:32].casefold()
     if canonical_slug not in VALID_SLUGS:
         raise HTTPException(status_code=404, detail="Unknown drama category or genre")
 
     clean_country = None
     if country:
-        cand = normalize_canonical_text(country, max_len=3).upper()
+        cand = normalize_canonical_text(country)[:3].upper()
         if cand in ALLOWED_COUNTRY_CODES and cand != "ALL":
             clean_country = cand
 
@@ -67,7 +67,7 @@ async def search_catalog(
     page: int = Query(1, ge=1, le=20),
 ) -> List[DramaCard]:
     # Mitigate #2 (52+ char overflow) & #20 (Spotify Unicode homoglyph / Turkish 'İ' exploit)
-    safe_q = normalize_canonical_text(q, max_len=64)
+    safe_q = normalize_canonical_text(q)[:64]
     if not safe_q:
         return []
 

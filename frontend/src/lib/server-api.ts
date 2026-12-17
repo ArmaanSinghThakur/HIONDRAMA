@@ -1,156 +1,128 @@
-import "server-only";
-import type { CategoryRail, DramaCard, DramaDetail, HomeFeedResponse, StreamResolveResponse } from "./types";
-
-function getBackendConfig() {
-  const baseUrl = (process.env.FASTAPI_INTERNAL_URL || "http://127.0.0.1:8086")
-    .replace("http://localhost:", "http://127.0.0.1:")
-    .replace(/\/+$/, "");
-  const secret = (process.env.INTERNAL_API_SECRET || "").trim();
-  return { baseUrl, secret };
+export interface StreamQuality {
+  quality: string;
+  height?: number | null;
+  bandwidth?: number | null;
+  manifest_url: string;
 }
 
-async function fetchBackendWithRetry(
-  url: string,
-  init: RequestInit & { next?: { revalidate?: number } },
-  attempts = 3
-): Promise<Response> {
-  let lastError: unknown;
-  for (let i = 0; i < attempts; i++) {
-    try {
-      return await fetch(url, {
-        ...init,
-        headers: {
-          Connection: "close",
-          ...(init.headers || {}),
-        },
-        signal: AbortSignal.timeout(18000),
-      });
-    } catch (err) {
-      lastError = err;
-      if (i < attempts - 1) {
-        await new Promise((r) => setTimeout(r, 300 * (i + 1)));
-      }
-    }
-  }
-  throw lastError;
+export interface StreamServer {
+  provider_id: string;
+  server_name: string;
+  kind: "embed" | "native";
+  format: string;
+  working: boolean;
+  supports_audio_switch: boolean;
+  status_message: string;
+  manifest_url?: string | null;
+  embed_url?: string | null;
+  qualities: StreamQuality[];
 }
 
-export async function fetchFastApiJson<T>(path: string, revalidateSeconds = 300): Promise<T> {
-  const { baseUrl, secret } = getBackendConfig();
-  if (!secret) {
-    throw new Error("INTERNAL_API_SECRET is empty in frontend/.env.local — restart `npm run dev`");
-  }
-
-  const res = await fetchBackendWithRetry(
-    `${baseUrl}${path}`,
-    {
-      headers: {
-        "X-Internal-Secret": secret,
-        Accept: "application/json",
-      },
-      next: { revalidate: revalidateSeconds },
-    },
-    3
-  );
-
-  if (!res.ok) {
-    const detail = await res.text().catch(() => "");
-    throw new Error(`FastAPI ${res.status} on ${path}: ${detail.slice(0, 220)}`);
-  }
-  return res.json() as Promise<T>;
+export interface AvailableAudioLanguage {
+  language_code: string;
+  label: string;
+  is_original: boolean;
 }
 
-export async function proxyFastApiBinary(
-  path: string,
-  incomingHeaders?: Headers,
-  fallbackCacheControl = "public, max-age=600"
-): Promise<Response> {
-  const { baseUrl, secret } = getBackendConfig();
-  const forwardHeaders: Record<string, string> = {
-    "X-Internal-Secret": secret,
-  };
+export interface AudioLanguageGroup {
+  language_code: string;
+  label: string;
+  is_original: boolean;
+  servers: StreamServer[];
+}
 
-  const range = incomingHeaders?.get("range");
-  if (range) {
-    forwardHeaders["Range"] = range;
+export interface SubtitleTrackOut {
+  id: string;
+  label: string;
+  language_code: string;
+  provider_id: string;
+  matches_provider: string;
+  default: boolean;
+  url: string;
+}
+
+export interface StreamResolveResponse {
+  tmdb_id: number;
+  title: string;
+  season: number;
+  episode: number;
+  available_audio_languages: AvailableAudioLanguage[];
+  audio_groups: AudioLanguageGroup[];
+  servers: StreamServer[];
+  subtitles: SubtitleTrackOut[];
+}
+
+export function getApiBaseUrl(): string {
+  const url =
+    process.env.INTERNAL_API_BASE_URL ||
+    process.env.NEXT_PUBLIC_API_BASE_URL ||
+    "http://127.0.0.1:8086";
+  return url.replace(/\/+$/, "");
+}
+
+async function fetchFastApiJson<T>(path: string, timeoutMs = 15000): Promise<T> {
+  const baseUrl = getApiBaseUrl();
+  const url = path.startsWith("http") ? path : `${baseUrl}${path}`;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  const headers: Record<string, string> = { Accept: "application/json" };
+  const secret = process.env.INTERNAL_API_SECRET;
+  if (secret) {
+    headers["X-Internal-Secret"] = secret;
+    headers["X-API-Key"] = secret;
+    headers["Authorization"] = `Bearer ${secret}`;
   }
 
-  const upstream = await fetchBackendWithRetry(
-    `${baseUrl}${path}`,
-    {
-      headers: forwardHeaders,
+  try {
+    const res = await fetch(url, {
+      method: "GET",
+      headers,
       cache: "no-store",
-    },
-    2
-  );
-
-  const outHeaders = new Headers();
-  const contentType = upstream.headers.get("content-type");
-  const contentLength = upstream.headers.get("content-length");
-  const contentDisposition = upstream.headers.get("content-disposition");
-  const cacheControl = upstream.headers.get("cache-control") || fallbackCacheControl;
-
-  if (contentType) outHeaders.set("Content-Type", contentType);
-  if (contentLength) outHeaders.set("Content-Length", contentLength);
-  if (contentDisposition) outHeaders.set("Content-Disposition", contentDisposition);
-  outHeaders.set("Cache-Control", cacheControl);
-
-  return new Response(upstream.body, {
-    status: upstream.status,
-    headers: outHeaders,
-  });
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      throw new Error(`FastAPI HTTP ${res.status}: ${text || res.statusText}`);
+    }
+    return (await res.json()) as T;
+  } catch (err) {
+    if (err instanceof Error && err.name === "AbortError") {
+      throw new Error(`Backend timed out after ${timeoutMs / 1000}s`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
-export async function getHomeFeedServer(): Promise<HomeFeedResponse> {
-  return fetchFastApiJson<HomeFeedResponse>("/api/v1/catalog/home", 300);
+export async function getHomeFeed<T = unknown>(): Promise<T> {
+  return fetchFastApiJson<T>("/api/v1/catalog/home");
 }
-
-export async function getCategoryFeedServer(
-  slug: string,
-  page = 1,
-  country?: string
-): Promise<CategoryRail> {
-  const countryQs =
-    country && country !== "ALL" ? `&country=${encodeURIComponent(country)}` : "";
-  return fetchFastApiJson<CategoryRail>(
-    `/api/v1/catalog/category/${encodeURIComponent(slug)}?page=${page}${countryQs}`,
-    300
-  );
+export async function getCategoryCatalog<T = unknown>(slug: string, page = 1): Promise<T> {
+  return fetchFastApiJson<T>(`/api/v1/catalog/category/${encodeURIComponent(slug)}?page=${page}`);
 }
-
-export async function searchDramasServer(query: string, page = 1): Promise<DramaCard[]> {
-  return fetchFastApiJson<DramaCard[]>(
-    `/api/v1/catalog/search?q=${encodeURIComponent(query)}&page=${page}`,
-    120
-  );
+export async function searchCatalog<T = unknown>(query: string, page = 1): Promise<T> {
+  return fetchFastApiJson<T>(`/api/v1/catalog/search?q=${encodeURIComponent(query)}&page=${page}`);
 }
-
-export async function getDramaDetailServer(tmdbId: number, season = 1): Promise<DramaDetail> {
-  return fetchFastApiJson<DramaDetail>(`/api/v1/drama/${tmdbId}?season=${season}`, 300);
+export async function getDramaDetail<T = unknown>(tmdbId: number | string, season = 1): Promise<T> {
+  return fetchFastApiJson<T>(`/api/v1/drama/${tmdbId}?season=${season}`);
 }
-
-export async function resolveStreamsServer(
-  tmdbId: number,
+export async function resolveStream(
+  tmdbId: number | string,
   season = 1,
   episode = 1,
   subLang = "en"
 ): Promise<StreamResolveResponse> {
-  const { baseUrl, secret } = getBackendConfig();
-  if (!secret) {
-    throw new Error("INTERNAL_API_SECRET is missing in frontend/.env.local — restart Next.js dev server");
-  }
-
-  const res = await fetchBackendWithRetry(
-    `${baseUrl}/api/v1/stream/resolve/${tmdbId}?season=${season}&episode=${episode}&sub_lang=${encodeURIComponent(subLang)}`,
-    {
-      headers: { "X-Internal-Secret": secret, Accept: "application/json" },
-      cache: "no-store",
-    },
-    3
+  return fetchFastApiJson<StreamResolveResponse>(
+    `/api/v1/stream/resolve/${tmdbId}?season=${season}&episode=${episode}&sub_lang=${encodeURIComponent(subLang)}`
   );
-  if (!res.ok) {
-    const detail = await res.text().catch(() => "");
-    throw new Error(`FastAPI resolver HTTP ${res.status}: ${detail.slice(0, 220)}`);
-  }
-  return res.json() as Promise<StreamResolveResponse>;
 }
+
+// Backwards-compatible aliases
+export const getHomeFeedServer = getHomeFeed;
+export const getCategoryCatalogServer = getCategoryCatalog;
+export const searchCatalogServer = searchCatalog;
+export const getDramaDetailServer = getDramaDetail;
+export const resolveStreamServer = resolveStream;

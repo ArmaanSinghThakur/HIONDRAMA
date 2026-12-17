@@ -1,5 +1,5 @@
 import React from "react";
-import { searchDramasServer } from "@/lib/server-api";
+import { searchCatalogServer } from "@/lib/server-api";
 import DramaCardItem from "@/components/home/DramaCardItem";
 
 export default async function SearchPage({
@@ -9,7 +9,7 @@ export default async function SearchPage({
 }) {
   const { q = "" } = await searchParams;
   const trimmed = q.trim();
-  const results = trimmed ? await searchDramasServer(trimmed, 1) : [];
+  const results = trimmed ? await searchCatalogServer(trimmed, 1) : [];
 
   return (
     <div className="mx-auto max-w-[1440px] px-5 md:px-10 pt-28 pb-16 min-h-[75vh]">

@@ -1,7 +1,7 @@
 import React from "react";
 import Link from "next/link";
 import { Compass, Globe2 } from "lucide-react";
-import { getCategoryFeedServer } from "@/lib/server-api";
+import { getCategoryCatalogServer } from "@/lib/server-api";
 import DramaCardItem from "@/components/home/DramaCardItem";
 import {
   COUNTRY_FILTERS,
@@ -28,7 +28,7 @@ export default async function CategoryPage({
   const page = Math.max(1, Number(sp.page || "1"));
   const activeCountry = (sp.country || "ALL").toUpperCase();
 
-  const rail = await getCategoryFeedServer(
+  const rail = await getCategoryCatalogServer(
     slug,
     page,
     LOCKED_COUNTRY_SLUGS.has(slug) ? undefined : activeCountry

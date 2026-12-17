@@ -1,61 +1,76 @@
-import httpx
-from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import Response, StreamingResponse
+import json
+from typing import Optional
 
-from app.core.cache import get_image_cache, set_image_cache
-from app.core.config import get_settings
+import httpx
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import Response
+
 from app.core.security import tokenizer
 
-router = APIRouter(prefix="/api/v1/image", tags=["Opaque Image Proxy"])
+router = APIRouter(prefix="/api/v1/image", tags=["image"])
 
-FALLBACK_SVG = (
-    b'<svg xmlns="http://www.w3.org/2000/svg" width="500" height="750" viewBox="0 0 500 750">'
-    b'<rect width="500" height="750" fill="#12151f"/>'
-    b'<text x="50%" y="50%" fill="#f43f5e" font-family="sans-serif" font-size="22" text-anchor="middle">HiOnDrama</text>'
-    b'</svg>'
-)
+IMAGE_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+    "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+}
+
+
+async def _stream_remote_image(request: Request, url: str) -> Response:
+    client: httpx.AsyncClient = request.app.state.http_client
+    try:
+        upstream = await client.get(url, headers=IMAGE_HEADERS, timeout=15.0)
+        if upstream.status_code != 200:
+            raise HTTPException(
+                status_code=upstream.status_code,
+                detail=f"Upstream image returned {upstream.status_code}",
+            )
+        return Response(
+            content=upstream.content,
+            media_type=upstream.headers.get("content-type", "image/jpeg"),
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail=f"Image fetch failed: {exc}") from exc
+
+
+def _extract_url_from_token(token: str) -> Optional[str]:
+    for kind in ("image", "img", "poster", "backdrop", "still"):
+        try:
+            payload = tokenizer.decrypt_token(token, expected_kind=kind, ttl=86400 * 30)
+            if isinstance(payload, dict):
+                url = payload.get("url") or payload.get("u") or payload.get("src")
+                if url:
+                    return str(url)
+        except Exception:
+            continue
+    try:
+        raw_bytes = tokenizer._get_fernet().decrypt(token.encode("utf-8"))
+        data = json.loads(raw_bytes.decode("utf-8"))
+        if isinstance(data, dict):
+            return data.get("url") or data.get("u") or data.get("src")
+    except Exception:
+        return None
+    return None
+
+
+@router.get("/proxy")
+async def proxy_by_query(request: Request, url: str = Query(...)):
+    return await _stream_remote_image(request, url)
+
+
+@router.get("")
+async def proxy_root(request: Request, url: str = Query(...)):
+    return await _stream_remote_image(request, url)
+
+
+@router.get("/tmdb/{size}/{file_path:path}")
+async def proxy_tmdb(request: Request, size: str, file_path: str):
+    return await _stream_remote_image(request, f"https://image.tmdb.org/t/p/{size}/{file_path.lstrip('/')}")
 
 
 @router.get("/{token}")
-async def proxy_encrypted_image(token: str, request: Request):
-    settings = get_settings()
-    payload = tokenizer.decrypt_token(token, expected_kind="img", ttl=settings.IMAGE_TOKEN_TTL)
-    target_url: str = payload.get("u") or ""
-    if not target_url.startswith(("https://image.tmdb.org/", "https://i.mydramalist.com/")):
-        raise HTTPException(status_code=403, detail="Disallowed image host")
-
-    cache_headers = {"Cache-Control": "public, max-age=86400, immutable"}
-    cached = get_image_cache(target_url)
-    if cached is not None:
-        ctype, data = cached
-        return Response(content=data, media_type=ctype, headers=cache_headers)
-
-    client: httpx.AsyncClient = request.app.state.http_client
-    try:
-        if "/original/" not in target_url and "/w1280/" not in target_url:
-            resp = await client.get(target_url, timeout=8.0)
-            if resp.status_code != 200:
-                return Response(content=FALLBACK_SVG, media_type="image/svg+xml")
-            ctype = resp.headers.get("content-type", "image/jpeg")
-            if len(resp.content) <= 900_000:
-                set_image_cache(target_url, (ctype, resp.content))
-            return Response(content=resp.content, media_type=ctype, headers=cache_headers)
-
-        req = client.build_request("GET", target_url, timeout=12.0)
-        upstream = await client.send(req, stream=True)
-        if upstream.status_code != 200:
-            await upstream.aclose()
-            return Response(content=FALLBACK_SVG, media_type="image/svg+xml")
-
-        ctype = upstream.headers.get("content-type", "image/jpeg")
-
-        async def iter_backdrop():
-            try:
-                async for chunk in upstream.aiter_bytes(chunk_size=65536):
-                    yield chunk
-            finally:
-                await upstream.aclose()
-
-        return StreamingResponse(iter_backdrop(), media_type=ctype, headers=cache_headers)
-    except Exception:
-        return Response(content=FALLBACK_SVG, media_type="image/svg+xml")
+async def proxy_fernet_token(request: Request, token: str):
+    target_url = _extract_url_from_token(token)
+    if not target_url:
+        raise HTTPException(status_code=400, detail="Invalid or expired image token")
+    return await _stream_remote_image(request, target_url)
