@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { getCategoryFeedServer, searchDramasServer } from "@/lib/server-api";
+import { getCategoryCatalogServer, searchCatalogServer } from "@/lib/server-api";
 
 export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url);
@@ -9,11 +9,11 @@ export async function GET(request: NextRequest) {
 
   try {
     if (q) {
-      const items = await searchDramasServer(q, page);
+      const items = await searchCatalogServer(q, page);
       return NextResponse.json({ items });
     }
     if (category) {
-      const rail = await getCategoryFeedServer(category, page);
+      const rail = await getCategoryCatalogServer(category, page);
       return NextResponse.json(rail);
     }
     return NextResponse.json({ error: "Provide q or category query param" }, { status: 400 });

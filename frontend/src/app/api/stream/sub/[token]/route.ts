@@ -1,14 +1,30 @@
-import type { NextRequest } from "next/server";
-import { proxyFastApiBinary } from "@/lib/server-api";
+import { NextResponse, type NextRequest } from "next/server";
+import { getApiBaseUrl } from "@/lib/server-api";
 
 export async function GET(
   request: NextRequest,
-  { params }: { params: Promise<{ token: string }> }
+  context: { params: Promise<{ token: string }> }
 ) {
-  const { token } = await params;
-  return proxyFastApiBinary(
-    `/api/v1/stream/sub/${encodeURIComponent(token)}`,
-    request.headers,
-    "public, max-age=3600"
-  );
+  const { token } = await context.params;
+  const baseUrl = getApiBaseUrl().replace(/\/+$/, "");
+  const search = request.nextUrl.search || "";
+  const upstreamUrl = `${baseUrl}/api/v1/stream/sub/${encodeURIComponent(token)}${search}`;
+
+  try {
+    const res = await fetch(upstreamUrl, { cache: "no-store" });
+    if (!res.ok) {
+      return new NextResponse("Subtitle not found", { status: res.status });
+    }
+    const body = await res.arrayBuffer();
+    const contentType = res.headers.get("content-type") || "text/vtt; charset=utf-8";
+    return new NextResponse(body, {
+      status: 200,
+      headers: {
+        "Content-Type": contentType,
+        "Cache-Control": "no-store",
+      },
+    });
+  } catch {
+    return new NextResponse("Upstream subtitle proxy failed", { status: 502 });
+  }
 }
