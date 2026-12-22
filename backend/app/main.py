@@ -1,17 +1,76 @@
+import hashlib
+import hmac
 import importlib
+import os
 import pkgutil
+import secrets
 import ssl
 from contextlib import asynccontextmanager
-import os
-from fastapi import FastAPI, Request
+from typing import Any, Optional
+from urllib.parse import urlparse
+
 import httpx
-from fastapi import APIRouter, FastAPI
+from fastapi import APIRouter, Cookie, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
+
+try:
+    from psycopg.rows import dict_row
+except ImportError:
+    dict_row = None
 
 import app.api.v1 as api_v1_pkg
 from app.core.config import get_settings
 
 settings = get_settings()
+
+# Safely auto-discover internal DB & auth helpers across app.* modules if present
+db_pool: Any = None
+verify_signed_payload: Any = None
+bind_rls_context: Any = None
+set_secure_cookie: Any = None
+SIGNING_SECRET: bytes = (
+    os.getenv("INTERNAL_API_SECRET")
+    or getattr(settings, "INTERNAL_API_SECRET", "")
+    or "hiondrama-fallback-secret"
+).encode("utf-8")
+SESSION_COOKIE_NAME: str = "hiondrama_session"
+
+for _finder, _mod_name, _ispkg in pkgutil.walk_packages(["app"], prefix="app."):
+    if _mod_name == "app.main":
+        continue
+    try:
+        _mod = importlib.import_module(_mod_name)
+    except Exception:
+        continue
+    if db_pool is None and hasattr(_mod, "db_pool"):
+        db_pool = getattr(_mod, "db_pool")
+    if verify_signed_payload is None and hasattr(_mod, "verify_signed_payload"):
+        verify_signed_payload = getattr(_mod, "verify_signed_payload")
+    if bind_rls_context is None and hasattr(_mod, "bind_rls_context"):
+        bind_rls_context = getattr(_mod, "bind_rls_context")
+    if set_secure_cookie is None and hasattr(_mod, "set_secure_cookie"):
+        set_secure_cookie = getattr(_mod, "set_secure_cookie")
+    if hasattr(_mod, "SIGNING_SECRET"):
+        _sec = getattr(_mod, "SIGNING_SECRET")
+        SIGNING_SECRET = _sec if isinstance(_sec, bytes) else str(_sec).encode("utf-8")
+    if hasattr(_mod, "SESSION_COOKIE_NAME"):
+        SESSION_COOKIE_NAME = getattr(_mod, "SESSION_COOKIE_NAME")
+
+
+def _default_set_secure_cookie(response: Response, key: str, value: str, max_age: int) -> None:
+    response.set_cookie(
+        key=key,
+        value=value,
+        max_age=max_age,
+        httponly=True,
+        secure=True,
+        samesite="lax",
+        path="/",
+    )
+
+
+if set_secure_cookie is None:
+    set_secure_cookie = _default_set_secure_cookie
 
 
 def _create_ssl_context() -> ssl.SSLContext:
@@ -85,10 +144,12 @@ BOT_UA_MARKERS = (
 )
 
 
-def _ensure_analytics_schema() -> None:
+def _ensure_analytics_schema() -> bool:
     global _analytics_schema_ready
+    if db_pool is None:
+        return False
     if _analytics_schema_ready:
-        return
+        return True
     with db_pool.connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -124,6 +185,7 @@ def _ensure_analytics_schema() -> None:
             cur.execute("CREATE INDEX IF NOT EXISTS idx_site_visits_path ON site_visits(path)")
         conn.commit()
     _analytics_schema_ready = True
+    return True
 
 
 def _detect_device_type(ua_lower: str) -> str:
@@ -157,7 +219,7 @@ def _verify_analytics_access(request: Request, session_cookie: Optional[str]) ->
     header_key = (request.headers.get("x-analytics-key") or "").strip()
     if header_key and hmac.compare_digest(header_key, ANALYTICS_ACCESS_KEY):
         return
-    if session_cookie:
+    if session_cookie and verify_signed_payload and db_pool is not None:
         data = verify_signed_payload(session_cookie)
         if data and data.get("typ") == "session":
             user_id = str(data.get("uid", ""))
@@ -165,7 +227,8 @@ def _verify_analytics_access(request: Request, session_cookie: Optional[str]) ->
             token_sid = str(data.get("sid", ""))
             with db_pool.connection() as conn:
                 with conn.cursor(row_factory=dict_row) as cur:
-                    bind_rls_context(cur, user_id, profile_id)
+                    if bind_rls_context:
+                        bind_rls_context(cur, user_id, profile_id)
                     cur.execute(
                         "SELECT role, active_session_nonce FROM users WHERE id = %s",
                         (user_id,),
@@ -203,7 +266,8 @@ async def record_site_visit(
     if clean_path.startswith(EXCLUDED_ANALYTICS_PREFIXES):
         return {"recorded": False, "reason": "excluded_path"}
 
-    _ensure_analytics_schema()
+    if not _ensure_analytics_schema():
+        return {"recorded": False, "reason": "db_unconfigured"}
 
     vid = request.cookies.get(VISITOR_COOKIE_NAME)
     if not vid:
@@ -245,7 +309,25 @@ async def get_visit_stats(
     session_cookie: Optional[str] = Cookie(default=None, alias=SESSION_COOKIE_NAME),
 ):
     _verify_analytics_access(request, session_cookie)
-    _ensure_analytics_schema()
+    if not _ensure_analytics_schema():
+        return {
+            "days": days,
+            "total_views": 0,
+            "unique_visitors": 0,
+            "views_24h": 0,
+            "unique_24h": 0,
+            "period_views": 0,
+            "period_visitors": 0,
+            "views_delta_pct": None,
+            "visitors_delta_pct": None,
+            "avg_daily_views": 0.0,
+            "projected_monthly_views": 0,
+            "views_per_visitor": 0.0,
+            "daily": [],
+            "top_pages": [],
+            "referrers": [],
+            "devices": [],
+        }
 
     with db_pool.connection() as conn:
         with conn.cursor(row_factory=dict_row) as cur:
