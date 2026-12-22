@@ -16,7 +16,7 @@ export async function GET(
     `${baseUrl}/api/v1/stream/embed/${encodeURIComponent(token)}`,
     {
       redirect: "manual",
-      cache: "no-store",
+      next: { revalidate: 21600 },
       headers: { Connection: "close" },
     }
   );

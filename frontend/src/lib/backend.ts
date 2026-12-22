@@ -34,6 +34,6 @@ export async function backendFetch(path: string, init?: RequestInit): Promise<Re
   return fetch(url, {
     ...init,
     headers,
-    cache: "no-store",
+    next: { revalidate: 21600 },
   });
 }

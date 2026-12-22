@@ -33,7 +33,7 @@ export async function GET(
       episode
     )}&sub_lang=${encodeURIComponent(subLang)}`;
 
-    const upstream = await fetch(url, { method: "GET", headers, cache: "no-store" });
+    const upstream = await fetch(url, { method: "GET", headers, next: { revalidate: 21600 } });
     const body = await upstream.text();
     return new NextResponse(body, {
       status: upstream.status,

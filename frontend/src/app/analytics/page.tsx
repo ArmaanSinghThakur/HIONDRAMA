@@ -150,7 +150,7 @@ export default function AdsAnalyticsPage() {
         if (keyToUse) headers["x-analytics-key"] = keyToUse;
 
         const res = await fetch(`/api/v1/analytics/stats?days=${targetRange}`, {
-          cache: "no-store",
+          next: { revalidate: 21600 },
           credentials: "include",
           headers,
         });
@@ -265,8 +265,8 @@ export default function AdsAnalyticsPage() {
   const trafficTier = useMemo(() => {
     const monthly = stats?.projected_monthly_views ?? 0;
     if (monthly >= 50_000) return { label: "50K+ / mo", detail: "Strong baseline for direct sponsorships & mid-tier display networks." };
-    if (monthly >= 10_000) return { label: "10K–50K / mo", detail: "Good range for starter ad networks and initial sponsor packages." };
-    return { label: "Under 10K / mo", detail: "Early growth stage — focus on SEO, returning visitors, and key landing pages." };
+    if (monthly >= 10_000) return { label: "10Kâ€“50K / mo", detail: "Good range for starter ad networks and initial sponsor packages." };
+    return { label: "Under 10K / mo", detail: "Early growth stage â€” focus on SEO, returning visitors, and key landing pages." };
   }, [stats]);
 
   return (
@@ -287,8 +287,8 @@ export default function AdsAnalyticsPage() {
                 <Globe className="w-3.5 h-3.5" />
                 hiondrama.com
               </span>
-              {lastUpdated && <span className="text-zinc-500">• Updated {lastUpdated}</span>}
-              <span className="text-zinc-600">• Bots &amp; /analytics excluded</span>
+              {lastUpdated && <span className="text-zinc-500">â€¢ Updated {lastUpdated}</span>}
+              <span className="text-zinc-600">â€¢ Bots &amp; /analytics excluded</span>
             </p>
           </div>
 
@@ -391,7 +391,7 @@ export default function AdsAnalyticsPage() {
         {/* Error banner */}
         {error && !needsAuth && (
           <div className="p-4 rounded-xl bg-red-500/10 border border-red-500/30 text-sm text-red-300">
-            {error} — Ensure deployment ran from <code className="text-red-200">E:\kaizen\hiondrama</code> so{" "}
+            {error} â€” Ensure deployment ran from <code className="text-red-200">E:\kaizen\hiondrama</code> so{" "}
             <code className="text-red-200">/api/v1/analytics/stats</code> reaches FastAPI.
           </div>
         )}
@@ -406,7 +406,7 @@ export default function AdsAnalyticsPage() {
                   <Users className="w-4 h-4 text-emerald-400" />
                 </div>
                 <div className="text-3xl font-bold text-white tabular-nums">
-                  {stats ? stats.period_visitors.toLocaleString() : "—"}
+                  {stats ? stats.period_visitors.toLocaleString() : "â€”"}
                 </div>
                 <div className="flex flex-col gap-0.5">
                   <DeltaBadge value={stats?.visitors_delta_pct ?? null} />
@@ -424,7 +424,7 @@ export default function AdsAnalyticsPage() {
                   <Eye className="w-4 h-4 text-emerald-400" />
                 </div>
                 <div className="text-3xl font-bold text-white tabular-nums">
-                  {stats ? stats.period_views.toLocaleString() : "—"}
+                  {stats ? stats.period_views.toLocaleString() : "â€”"}
                 </div>
                 <div className="flex flex-col gap-0.5">
                   <DeltaBadge value={stats?.views_delta_pct ?? null} />
@@ -442,7 +442,7 @@ export default function AdsAnalyticsPage() {
                   <Clock className="w-4 h-4 text-sky-400" />
                 </div>
                 <div className="text-3xl font-bold text-white tabular-nums">
-                  {stats ? stats.views_24h.toLocaleString() : "—"}
+                  {stats ? stats.views_24h.toLocaleString() : "â€”"}
                 </div>
                 <span className="text-[11px] text-zinc-500 block">
                   {stats ? `${stats.unique_24h.toLocaleString()} unique visitors` : "Loading..."}
@@ -455,7 +455,7 @@ export default function AdsAnalyticsPage() {
                   <TrendingUp className="w-4 h-4 text-amber-400" />
                 </div>
                 <div className="text-3xl font-bold text-white tabular-nums">
-                  {stats ? stats.views_per_visitor.toFixed(2) : "—"}
+                  {stats ? stats.views_per_visitor.toFixed(2) : "â€”"}
                 </div>
                 <span className="text-[11px] text-zinc-500 block">
                   {stats ? `~${stats.avg_daily_views.toLocaleString()} views / day avg` : "Loading..."}
@@ -463,7 +463,7 @@ export default function AdsAnalyticsPage() {
               </div>
             </div>
 
-            {/* Daily Trend Chart (Pure CSS/SVG — zero extra dependencies) */}
+            {/* Daily Trend Chart (Pure CSS/SVG â€” zero extra dependencies) */}
             <div className="p-6 rounded-2xl bg-zinc-900/70 border border-white/10 space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
@@ -715,7 +715,7 @@ export default function AdsAnalyticsPage() {
 
                 <div className="p-4 rounded-xl bg-zinc-950/80 border border-emerald-400/20 flex flex-col justify-center">
                   <span className="text-xs text-zinc-400">
-                    Est. Monthly Revenue ({stats ? stats.projected_monthly_views.toLocaleString() : "—"} views)
+                    Est. Monthly Revenue ({stats ? stats.projected_monthly_views.toLocaleString() : "â€”"} views)
                   </span>
                   <div className="text-2xl font-bold text-emerald-400 tabular-nums">
                     ${estMonthlyRevenue.toLocaleString(undefined, { maximumFractionDigits: 0 })}

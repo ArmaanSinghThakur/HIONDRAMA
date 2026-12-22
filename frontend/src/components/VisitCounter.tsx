@@ -34,7 +34,7 @@ export default function VisitCounter({
       .then(() => {
         if (!showBadge) return null;
         return fetch("/api/v1/analytics/stats?days=1", {
-          cache: "no-store",
+          next: { revalidate: 21600 },
         }).then((res) => (res.ok ? res.json() : null));
       })
       .then((data) => {

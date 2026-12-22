@@ -11,7 +11,7 @@ export async function GET(
   const upstreamUrl = `${baseUrl}/api/v1/stream/sub/${encodeURIComponent(token)}${search}`;
 
   try {
-    const res = await fetch(upstreamUrl, { cache: "no-store" });
+    const res = await fetch(upstreamUrl, { next: { revalidate: 21600 } });
     if (!res.ok) {
       return new NextResponse("Subtitle not found", { status: res.status });
     }

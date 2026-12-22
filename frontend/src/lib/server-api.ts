@@ -79,7 +79,7 @@ async function fetchFastApiJson<T>(path: string, timeoutMs = 15000): Promise<T> 
     const res = await fetch(url, {
       method: "GET",
       headers,
-      cache: "no-store",
+      next: { revalidate: 21600 },
       signal: controller.signal,
     });
     if (!res.ok) {

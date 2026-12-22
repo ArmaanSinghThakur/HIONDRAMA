@@ -24,7 +24,7 @@ export async function GET(
 
     const upstream = await fetch(
       `${baseUrl}/api/v1/image/${encodeURIComponent(token)}`,
-      { method: "GET", headers, cache: "no-store" }
+      { method: "GET", headers, next: { revalidate: 21600 } }
     );
     if (!upstream.ok) {
       return new NextResponse("Image not found", { status: upstream.status });
