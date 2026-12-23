@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 
-export const dynamic = "force-dynamic";
+export const revalidate = 86400;
 
 export async function GET(
   _req: NextRequest,
@@ -24,17 +24,25 @@ export async function GET(
 
     const upstream = await fetch(
       `${baseUrl}/api/v1/image/${encodeURIComponent(token)}`,
-      { method: "GET", headers, next: { revalidate: 21600 } }
+      { method: "GET", headers, next: { revalidate: 86400 } }
     );
     if (!upstream.ok) {
-      return new NextResponse("Image not found", { status: upstream.status });
+      return new NextResponse("Image not found", {
+        status: upstream.status,
+        headers: {
+          "Cache-Control": "public, max-age=300, s-maxage=300",
+        },
+      });
     }
     const buffer = await upstream.arrayBuffer();
     return new NextResponse(buffer, {
       status: 200,
       headers: {
         "Content-Type": upstream.headers.get("content-type") || "image/jpeg",
-        "Cache-Control": "public, max-age=86400",
+        // Cache for 1 year in both browser and Vercel Edge CDN
+        "Cache-Control": "public, max-age=31536000, s-maxage=31536000, immutable",
+        "CDN-Cache-Control": "public, s-maxage=31536000, immutable",
+        "Vercel-CDN-Cache-Control": "public, s-maxage=31536000, immutable",
       },
     });
   } catch {

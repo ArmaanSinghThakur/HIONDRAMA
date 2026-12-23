@@ -41,7 +41,7 @@ export async function GET(
   return NextResponse.redirect(location, {
     status: 307,
     headers: {
-      "Cache-Control": "no-store",
+      "Cache-Control": "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400",
       "Referrer-Policy": "origin",
       "Permissions-Policy": "fullscreen=*, autoplay=*, picture-in-picture=*, encrypted-media=*",
     },
