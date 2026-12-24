@@ -1,3 +1,5 @@
+export const revalidate = 21600;
+
 import React from "react";
 import Link from "next/link";
 import { Star, Calendar, Layers } from "lucide-react";
@@ -82,7 +84,7 @@ export default async function DramaDetailPage({
               )}
               {drama.genres.map((g) => (
                 <span key={g} className="text-zinc-300">
-                  · {g}
+                  Â· {g}
                 </span>
               ))}
             </div>
@@ -94,7 +96,7 @@ export default async function DramaDetailPage({
             {drama.aliases.length > 0 && (
               <p className="mt-3 text-xs text-zinc-400">
                 <span className="font-bold text-zinc-300">Also Known As: </span>
-                {drama.aliases.slice(0, 5).join(" · ")}
+                {drama.aliases.slice(0, 5).join(" Â· ")}
               </p>
             )}
 

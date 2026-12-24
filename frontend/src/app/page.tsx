@@ -1,3 +1,5 @@
+export const revalidate = 21600;
+
 import React from "react";
 import { getHomeFeedServer } from "@/lib/server-api";
 import FullscreenHeroCarousel from "@/components/home/FullscreenHeroCarousel";

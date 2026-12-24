@@ -1,3 +1,5 @@
+export const revalidate = 21600;
+
 import React from "react";
 import Link from "next/link";
 import { Compass, Globe2 } from "lucide-react";
@@ -128,7 +130,7 @@ export default async function CategoryPage({
             href={`/category/${slug}?page=${page - 1}${countryQs}`}
             className="rounded-full border border-white/15 bg-zinc-900 px-5 py-2 text-xs font-bold text-white hover:bg-zinc-800"
           >
-            ← Page {page - 1}
+            â† Page {page - 1}
           </Link>
         )}
         <span className="text-xs font-semibold text-zinc-400">Page {page}</span>
@@ -136,7 +138,7 @@ export default async function CategoryPage({
           href={`/category/${slug}?page=${page + 1}${countryQs}`}
           className="rounded-full bg-rose-500 px-5 py-2 text-xs font-bold text-white hover:bg-rose-600"
         >
-          Page {page + 1} →
+          Page {page + 1} â†’
         </Link>
       </div>
     </div>

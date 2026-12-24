@@ -24,6 +24,6 @@ export async function GET(request: NextRequest) {
     }
     return NextResponse.json({ error: "Provide q or category query param" }, { status: 400 });
   } catch (err: any) {
-    return NextResponse.json({ error: err?.message || "Catalog request failed" }, { status: 502 });
+    return NextResponse.json({ error: err?.message || "Catalog request failed" }, { status: 502, headers: { "Cache-Control": "public, s-maxage=60" } });
   }
 }
